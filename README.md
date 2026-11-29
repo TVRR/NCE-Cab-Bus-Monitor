@@ -1,5 +1,5 @@
 Working on it
-9/30/2026
+11/29/2026
 
 This is a monitor for the NCE Cab Bus.
 
@@ -10,18 +10,18 @@ Developed with an Arduino Uno R4.
 I used an RS485 board that contains a MAX 485 chip. You could easily use the IC and build your own interface
   the MAX 485 Converts Cab Bus RS485 to RS232 that is input to Arduino.
   
-I used an OLED display for the status, but it is too slow to display the continuous data stream.
-  I am going to attempt to display the filtered data on the OLED so that you could use the Monitor without being plugged in to the IDE.
+There are 2 libraries one for an .96" OLED display, and one for a 1.8" color TFT display
   
 3 control buttons
   Mode
   Change Cab Address
-  Clear OLED Screen
+  Clear data area of the Display Screen
   
 IDE Serial Monitor
 
 NCE SB3/5
-  Cab Adress 0 to 10
+  Cab Adress 0 to 10 -  0x00 - 0x0A
+  Cab addresses are carried on the cab bus with the high bit set - 0x80 - 0x8A
   
 2 modes
   Stream
