@@ -11,6 +11,8 @@ for Uno Pass SERIAL8n2 to cabBus.begin(),  but can't for Nano,
 (and maybe other boards, but seems to work with default 8n1)
 */
 
+
+
 #include <SoftwareSerial.h>
 
 // SoftwareSerial pins for listening to MAX485 RO pin
