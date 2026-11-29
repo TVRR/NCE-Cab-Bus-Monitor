@@ -2,7 +2,9 @@
 basic Monitor for the NCE RS 485 cab bus
 rhq 9/5/26
 
-Start with Serial Monitor and later an Oled display,
+Written for the SB3/5 which only scans cab address 0 to 10 (0x80 to 0x8A)
+Will nedd chnaged to work with the Power Pro or the PowerCab
+
 !!! Uno R4 Matrrix interferes with serial stream!
 !!! Don't use time stamp on serial monitor
 for Uno Pass SERIAL8n2 to cabBus.begin(),  but can't for Nano,
@@ -12,197 +14,233 @@ for Uno Pass SERIAL8n2 to cabBus.begin(),  but can't for Nano,
 #include <SoftwareSerial.h>
 
 // SoftwareSerial pins for listening to MAX485 RO pin
-#define RS485_RX_PIN 3
-#define RS485_TX_PIN 5         // Unused in listen-only mode
-#define RS485_TX_ENABLE_PIN 4  // just ground the te/re pin for listen only
-SoftwareSerial CabBus(RS485_RX_PIN, RS485_TX_PIN);
+#define RS485_RX_PIN 2        // received data
+#define RS485_TX_ENABLE_PIN 3 // just ground the te/re pin for listen only
+#define RS485_TX_PIN 4        // Unused in listen-only mode
+
+SoftwareSerial CabBus(RS485_RX_PIN, RS485_TX_PIN); // attach to the cab bus
 byte inByte;
-byte inBytestr[32];      // RS485 byte buffer
-byte monitorCab = 0x85;  // cab address to monitor - bit 7 always set
+byte inBytestr[32];     // RS485 byte buffer
+byte monitorCab = 0x85; // cab address to monitor - bit 7 always set
+byte nextCab = 0x86;    // cab addres 0x81 is reserved
 
 // digital pins for buttons
-#define change 7
-#define mode 8
+#define CHANGEPIN 5 // change the monitored cab address
+#define MODEPIN 6   // display mode - serial monitor or local display
+#define CLEARPIN 7  // clear the data area of the local display
 
-#define ON HIGH
+#define ON HIGH // for the heartbeat LED
 #define OFF LOW
 
-// OLED Display
-char progTitle[16] = "Monitor";
-extern char OledBuf[16];
+// define which local display to use. OLED or TFT
+#define OLED
 
-// OLED positions
-#define min_xPos 1
-#define max_xPos 21
-#define min_yPos 3
-#define max_yPos 8
-byte xPos = min_xPos;
-byte yPos = min_yPos;
+#ifdef OLED
+// OLED Display IIC
+#include <oledq.h>
+oledq display;
+#endif
 
+#ifdef TFT
+// tft display SPI
+#include <tftq.h>
+tftq display;
+#endif
 
+char oStr[max_cPos + 2]; // output string
+byte lineNum = min_Line; // line number on the display
 
-void setup() {
+void setup()
+{
 
   Serial.begin(115200);
-  Serial.println("NCE Cab Bus Monitor Program  10/3/26  rhq/FTT");
+  Serial.println("NCE Cab Bus Monitor Program  11/20/26  rhq/FTT");
 
-  sprintf(OledBuf, "%s", progTitle);              //top line on display
-  oled_setup();                                   // start the oled display
-  sprintf(OledBuf, "%s", "Push Botton");          // instructions
-  printOLED(OledBuf, xPos, yPos, 1);              // print it
-  sprintf(OledBuf, "%02X", (monitorCab & 0x7f));  // cab number to monitor
-  printOLED(OledBuf, 9, 1, 2);
+  pinMode(CHANGEPIN, INPUT_PULLUP); // button for incrementing the cab address
+  pinMode(MODEPIN, INPUT_PULLUP);   // mode button - print everything or print filtered data
+  pinMode(CLEARPIN, INPUT_PULLUP);  // button to clear data area of display
+  pinMode(LED_BUILTIN, OUTPUT);     // led for heart beat
 
-  pinMode(RS485_TX_ENABLE_PIN, OUTPUT);    // start rs485
-  digitalWrite(RS485_TX_ENABLE_PIN, LOW);  // set to listen
+  pinMode(RS485_TX_ENABLE_PIN, OUTPUT);   // start rs485
+  digitalWrite(RS485_TX_ENABLE_PIN, LOW); // set to listen
+  CabBus.begin(9600);                     // NCE Cab Bus baud rate, 8Data,No Parity,2stop
 
-  pinMode(change, INPUT_PULLUP);  // button for incrementing the cab address
-  pinMode(mode, INPUT_PULLUP);    // mode button - print everything or print filtered data
-  pinMode(LED_BUILTIN, OUTPUT);   // led for heart beat
-
-  CabBus.begin(9600);  //,SERIAL_8N2);  // NCE Cab Bus baud rate, 8Data,No Parity,2stop
+  display.begin();                                                    // start the local display
+  sprintf(oStr, "%s %02X ", "Monitor", (monitorCab & 0x7f));          // cab number to monitor
+  display.printstr(oStr, min_cPos, 0, FSIZE2, NOCLEAR, YELLOW, BLUE); // print the title line
+  display.printstr("Push Button", min_cPos + 2, min_Line + 1, FSIZE1, NOCLEAR, ORANGE, BLACK);
 
   Serial.println("   NCE Cab Bus Passive Monitor Started    ");
 }
 
+void loop()
+{
 
-
-void loop() {
   digitalWrite(LED_BUILTIN, OFF);
-  if (digitalRead(change) == LOW)
-    changecab();  // change to the next cab number
-  if (digitalRead(mode) == LOW)
-    stdDisplay();           // monitor everything on bus
-  else filter(monitorCab);  // monitor only a single cab data
+
+  if (digitalRead(CHANGEPIN) == LOW)
+    changeCab(); // change to the next cab number
+
+  if (digitalRead(CLEARPIN) == LOW)
+  { // Clear the data area of the screen
+    cleard();
+  }
+
+  if (digitalRead(MODEPIN) == LOW)
+    stdDisplay(); // monitor everything on bus TO SERIAL MONITOR
+  else
+    filter(monitorCab); // monitor only a single cab, data to OLED display
 }
 
 
 
-
-// "standard" display on IDE serial monitor
-//For  SB3/5  which only scans 0x80 to 0x8A,
+// "standard out" = display on IDE serial monitor
+// For  SB3/5  which only scans 0x80 to 0x8A,
 // display 1 full scan per serial monitor line
-void stdDisplay() {
-  if (CabBus.available()) {
+void stdDisplay()
+{
+  if (CabBus.available())
+  {
     inByte = CabBus.read();
 
-    if (inByte == 0x80) Serial.println();  // line break on 0x80
-    printByteSerial(inByte);               // format and print the characters
+    if (inByte == 0x80)
+      Serial.println(); // line break on 0x80
+    // format and print the characters
+    sprintf(oStr, "%02X ", inByte); // convert to string
+    Serial.print(oStr);             // put out to screen
   }
 }
 
-
-
-
-// Print byte in formatted Hex
-// using the OledBuf for display
-void printByteSerial(byte x) {
-  sprintf(OledBuf, "%02X ", x);  // convert to string
-  Serial.print(OledBuf);         // put out to screen
-}
-
-
-
-
-void changecab() {
-  monitorCab++;
-  if (monitorCab == 0x8b)  // 8a is last for sb3/5
-    monitorCab = 0x80;     // roll around loop
-  if (monitorCab == 0x81)
-    monitorCab++;  // 81 not used
-
-  clearLineOled(9, 1, 2);                         // clear the slot that displays the cab #
-  sprintf(OledBuf, "%02X", (monitorCab & 0x7f));  // print the cab#
-  printOLED(OledBuf, 9, 1, 2);
-
-  while (digitalRead(change) == LOW)
-    ;          //wait for button release
-  delay(500);  //debounce
-}
-
-
-
-//**********************************************************************8
+//**********************************************************************
 // filter display for traffic on only 1 cab address
 // and only non std response
-void filter(byte cab) {
-  int i, j;
-  byte nextcab = cab + 1;
+void filter(byte cab)
+{
+  int i, j, k;
 
-  if (CabBus.available()) {  // check for first byte, else return to loop()
-    inByte = CabBus.read();  // get the byte
+  if (CabBus.available())
+  {                         // check for first byte, else return to loop()
+    inByte = CabBus.read(); // get the byte
 
-    // is it the cab we are using;
-    if (inByte == cab) {              // otherwise return to loop()
-      digitalWrite(LED_BUILTIN, ON);  // heartbeat
-      if (cab == 0x80)
-        nextcab = 0x82;
-      if (cab == 0x8A)
-        nextcab = 0x80;
-      inBytestr[0] = inByte;  // stick it in the buffer
+    // ********* is it the cab we are using;
+    if (inByte == cab)
+    {                                // otherwise return to loop()
+      digitalWrite(LED_BUILTIN, ON); // heartbeat
+
+      inBytestr[0] = inByte; // stick it in the buffer
 
       while (!CabBus.available())
-        ;                            // wait for next byte to be available
-      inBytestr[1] = CabBus.read();  // get the second byte
+        ;                           // wait for next byte to be available
+      inBytestr[1] = CabBus.read(); // get the second byte
 
-      // case: cab followed by cab+1
-      if (inBytestr[1] == nextcab) return;
+      // ******** case: cab followed by nextCab
+      if (inBytestr[1] == nextCab)
+        return;
 
       // Read 2 more
       while (!CabBus.available())
-        ;                            // wait for byte to be available
-      inBytestr[2] = CabBus.read();  // get the third byte
+        ;                           // wait for byte to be available
+      inBytestr[2] = CabBus.read(); // get the third byte
       while (!CabBus.available())
-        ;                            // wait for byte to be available
-      inBytestr[3] = CabBus.read();  // get the forth byte
+        ;                           // wait for byte to be available
+      inBytestr[3] = CabBus.read(); // get the forth byte
 
-      // Case: no key press, no new speed
-      if ((inBytestr[1] == 0x7d) && (inBytestr[2] == 0x7f) && (inBytestr[3] == nextcab)) return;
+      // ******** Case: no key press, no new speed, next cab
+      if ((inBytestr[1] == 0x7d) && (inBytestr[2] == 0x7f) && (inBytestr[3] == nextCab))
+        return;
 
-      // case: 2 bytes sent back to Command Station
-      // display bracketed by cab and nextcab
-      if (inBytestr[3] == nextcab) {
-        for (i = 0; i < 4; i++) {
-          printByteSerial(inBytestr[i]);
+      // ******** case: two new bytes sent back to Command Station
+      // display bracketed by cab and nextCab
+      if (inBytestr[3] == nextCab)
+      {
+        for (i = 0; i < 4; i++)
+        {
+          sprintf(oStr + (i * 3), "%02X ", inBytestr[i]);
         }
-        Serial.println();
+        display.printstr(oStr, min_cPos, lineNum, FSIZE1, NOCLEAR, BLACK, ORANGE); // put it in the display
+        newln();
         return;
       }
 
-      // case: long command to cab, usually chars for diaplay
-      // read until cab+1, while filling buffer
+      // ********case: long command to cab, usually chars for diaplay
+      // read until nextCab, while filling buffer
       i = 3;
-      inBytestr[4] = 0;  // init the byte
+      inBytestr[4] = 0; // init the byte
 
-      while (inBytestr[i] != nextcab && i < 30) {
+      while (inBytestr[i] != nextCab && i <= 30)
+      {
         while (!CabBus.available())
-          ;                              // wait for byte to be available
-        inBytestr[++i] = CabBus.read();  // get the next byte
+          ;                             // wait for byte to be available
+        inBytestr[++i] = CabBus.read(); // get the next byte
       }
-
-      for (j = 0; j <= i; j++) {  // display string
-        printByteSerial(inBytestr[j]);
+      for (j = 0, k = min_cPos; j <= i; j++)
+      { // display string
+        sprintf(oStr + k, "%02X ", inBytestr[j]);
+        k += 3;
+        if (k >= max_cPos)
+        {
+          k = min_cPos;
+          display.printstr(oStr, min_cPos, lineNum, FSIZE1, NOCLEAR, GREEN, BLACK);
+          newln();
+        }
       }
-      Serial.println();
+      if (k > 0)
+      {
+        display.printstr(oStr, min_cPos, lineNum, FSIZE1, NOCLEAR, GREEN, BLACK); // print second line
+      }
+      newln();
       return;
     }
   }
 }
 
-
-
-///******************************************************
-// oled display too slow 9600 baud data stream
-void printByteOled() {
-
-  if (inByte == 0x80 | inByte == 0x84 | inByte == 0x87) {
-    yPos++;                                // next line
-    if (yPos > max_yPos) yPos = min_yPos;  // back to the top
-    xPos = min_xPos;                       // cr
-    clearLineOled(xPos, yPos, 1);
+// Move to the next line  cr/lf
+void newln()
+{
+  lineNum++; // lf
+  if (lineNum > max_Line)
+  {
+    lineNum = min_Line; // back to the top
   }
-  sprintf(OledBuf, "%02X ", inByte);      //stick it in the buffer
-  printOLED(OledBuf, xPos, yPos, 1);      // print it
-  xPos += 3;                              // move over
-  if (xPos >= max_xPos) xPos = min_xPos;  // cr
+  display.printstr(" ", min_cPos, lineNum, FSIZE1, CLEAR, WHITE, BLACK); // clear the new line
+}
+
+// ***** button pressed *****
+
+// change the cab address to monitor
+void changeCab()
+{
+  monitorCab++;
+  if (monitorCab > 0x8A) // 8a is last for sb3/5
+    monitorCab = 0x80;   // roll around loop
+  if (monitorCab == 0x81)
+    monitorCab = 0x82; // 81 not used
+
+  nextCab = monitorCab + 1;
+  if (nextCab > 0x8A)
+    nextCab = 0x80;
+  if (nextCab == 0x81)
+    nextCab = 0x82;
+
+  sprintf(oStr, "%02X ", (monitorCab & 0x7f));                 // display the cab#
+  display.printstr(oStr, 8, 0, FSIZE2, NOCLEAR, YELLOW, BLUE); // print the title line
+
+  while (digitalRead(CHANGEPIN) == LOW)
+    ;         // wait for button release
+  delay(500); // debounce
+}
+
+// clear the data area of the display
+// leave the title line
+void cleard()
+{
+  for (lineNum = min_Line; lineNum <= max_Line; lineNum++)
+  {
+    display.printstr(" ", min_cPos, lineNum, FSIZE1, CLEAR, WHITE, BLACK); // clear the new line
+  }
+  lineNum = min_Line; // start at the top
+
+  while (digitalRead(CLEARPIN) == LOW)
+    ;         // wait for button release
+  delay(500); // debounce
 }
